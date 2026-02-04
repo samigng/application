@@ -1,0 +1,247 @@
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local TweenService = game:GetService("TweenService")
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+
+local Assets = ReplicatedStorage:WaitForChild("Assets")
+local EyesFolder = Assets:WaitForChild("Eyes")
+local VfxFolder = Assets:WaitForChild("Vfx")
+local SfxFolder = Assets:WaitForChild("Sfx")
+
+local LaserEyesTemplate = EyesFolder:WaitForChild("LaserEyes")
+local ConnectTemplate = VfxFolder:WaitForChild("Connect")
+local LaserSoundTemplate = SfxFolder:WaitForChild("Laser")
+local CollideSoundTemplate = SfxFolder:WaitForChild("Collide")
+
+local IgnoreFolder = workspace:FindFirstChild("Ignore")
+
+local LaserVisuals = {}
+local ActiveEffects = {}
+
+local shakeIntensity = 0
+local shakeActive = false
+local currentShake = 0
+
+local function HandleCameraShake() -- small shake for the user when the laser is activated
+	local camera = workspace.CurrentCamera
+
+	RunService:UnbindFromRenderStep("LaserShake")
+	RunService:BindToRenderStep("LaserShake", Enum.RenderPriority.Camera.Value + 1, function()
+		if shakeActive then
+			currentShake = math.min(currentShake + 0.05, shakeIntensity)
+		else
+			currentShake = math.max(currentShake - 0.05, 0)
+			if currentShake <= 0 then
+				RunService:UnbindFromRenderStep("LaserShake")
+				return
+			end
+		end
+
+		if currentShake > 0 then
+			local dx = (math.random() - 0.5) * currentShake
+			local dy = (math.random() - 0.5) * currentShake
+			camera.CFrame = camera.CFrame * CFrame.new(dx, dy, 0)
+		end
+	end)
+end
+
+local function HandleUI(isActive) -- fade in/out the frame when the laser is activated
+	local player = Players.LocalPlayer
+	if not player then return end
+	local gui = player.PlayerGui:FindFirstChild("EyeEffect")
+	if not gui then return end
+	local frame = gui:FindFirstChild("Main")
+	if not frame then return end
+
+	local target = isActive and 0 or 1
+	local info = TweenInfo.new(0.5, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut)
+	TweenService:Create(frame, info, {BackgroundTransparency = target}):Play()
+end
+
+function LaserVisuals.Cleanup(character) -- cleans everything used for the laser when the player dies/leaves
+	local isLocal = false
+	if Players.LocalPlayer and Players.LocalPlayer.Character == character then
+		isLocal = true
+	end
+
+	local data = ActiveEffects[character]
+	if not data then return end
+
+	if data.Connect then
+		if data.Connect.CollideSound then data.Connect.CollideSound:Destroy() end
+		if data.Connect.Part then data.Connect.Part:Destroy() end
+	end
+
+	if data.Eyes then
+		if data.Eyes.Sound then data.Eyes.Sound:Destroy() end
+		for _, part in pairs(data.Eyes.Parts) do
+			if part then part:Destroy() end
+		end
+	end
+
+	ActiveEffects[character] = nil
+
+	if isLocal then
+		shakeActive = false
+		HandleUI(false)
+	end
+end
+
+function LaserVisuals.ToggleEyes(character, isActive) --enables the eyes when the laser is activated clones the attachements and puts them in the player head
+	local isLocal = false
+	if Players.LocalPlayer and Players.LocalPlayer.Character == character then
+		isLocal = true
+	end
+
+	if not isActive then
+		LaserVisuals.Cleanup(character)
+		return
+	end
+
+	LaserVisuals.Cleanup(character) 
+
+	local head = character:FindFirstChild("Head")
+	if not head then return end
+
+	local laserSound = LaserSoundTemplate:Clone()
+	laserSound.Parent = head
+	laserSound.Looped = true
+	laserSound:Play()
+
+	local laserModel = LaserEyesTemplate:Clone()
+	local leftEye = laserModel:FindFirstChild("LeftEye", true)
+	local rightEye = laserModel:FindFirstChild("RightEye", true)
+	local parts = {}
+
+	local function setupBeam(att)
+		for _, child in pairs(att:GetChildren()) do
+			if child:IsA("Beam") then
+				child.Attachment0 = att
+				child.Attachment1 = nil
+				child.Enabled = true
+			end
+		end
+	end
+
+	if leftEye then setupBeam(leftEye) end
+	if rightEye then setupBeam(rightEye) end
+
+	for _, child in pairs(laserModel:GetChildren()) do
+		if child:IsA("BasePart") then
+			child.CFrame = head.CFrame
+			child.Anchored = false
+			local weld = Instance.new("WeldConstraint")
+			weld.Part0 = head
+			weld.Part1 = child
+			weld.Parent = child
+			child.Parent = head
+			table.insert(parts, child)
+		end
+	end
+
+	if leftEye and leftEye.Parent == laserModel then
+		leftEye.Parent = head
+		table.insert(parts, leftEye)
+	end
+	if rightEye and rightEye.Parent == laserModel then
+		rightEye.Parent = head
+		table.insert(parts, rightEye)
+	end
+
+	ActiveEffects[character] = ActiveEffects[character] or {}
+	ActiveEffects[character].Eyes = {
+		Parts = parts,
+		LeftEye = leftEye,
+		RightEye = rightEye,
+		Sound = laserSound
+	}
+
+	if isLocal then
+		HandleUI(true)
+	end
+end
+
+function LaserVisuals.ToggleConnect(character, isActive) -- clones the connect part to workspace and attaches the beams to the attachements in the part
+	local isLocal = false
+	if Players.LocalPlayer and Players.LocalPlayer.Character == character then
+		isLocal = true
+	end
+
+	local data = ActiveEffects[character]
+
+	if not isActive then
+		if data and data.Connect then
+			if data.Connect.CollideSound then data.Connect.CollideSound:Destroy() end 
+			if data.Connect.Part then data.Connect.Part:Destroy() end
+
+			if data.Eyes then
+				if data.Eyes.LeftEye then
+					for _, b in pairs(data.Eyes.LeftEye:GetChildren()) do
+						if b:IsA("Beam") then b.Attachment1 = nil end
+					end
+				end
+				if data.Eyes.RightEye then
+					for _, b in pairs(data.Eyes.RightEye:GetChildren()) do
+						if b:IsA("Beam") then b.Attachment1 = nil end
+					end
+				end
+			end
+			data.Connect = nil
+
+			if isLocal then
+				shakeActive = false 
+			end
+		end
+		return
+	end
+
+	if data then
+		local head = character:FindFirstChild("Head")
+		if not head then return end
+
+		local connectPart = ConnectTemplate:Clone()
+		connectPart.Anchored = true
+		connectPart.Parent = IgnoreFolder
+
+		local collideSound = CollideSoundTemplate:Clone()
+		collideSound.Parent = connectPart
+		collideSound.Looped = true
+		collideSound:Play()
+
+		local at1 = connectPart:FindFirstChild("At1")
+		local at2 = connectPart:FindFirstChild("At2")
+
+		if data.Eyes then
+			if data.Eyes.LeftEye and at1 then
+				for _, b in pairs(data.Eyes.LeftEye:GetChildren()) do
+					if b:IsA("Beam") then b.Attachment1 = at1 end
+				end
+			end
+			if data.Eyes.RightEye and at2 then
+				for _, b in pairs(data.Eyes.RightEye:GetChildren()) do
+					if b:IsA("Beam") then b.Attachment1 = at2 end
+				end
+			end
+		end
+
+		data.Connect = {
+			Part = connectPart,
+			CollideSound = collideSound
+		}
+
+		if isLocal then
+			shakeIntensity = 0.15
+			shakeActive = true
+			HandleCameraShake()
+		end
+	end
+end
+
+function LaserVisuals.UpdatePosition(character, position) -- follows the player mouse position
+	local data = ActiveEffects[character]
+	if data and data.Connect and data.Connect.Part then
+		data.Connect.Part.Position = position
+	end
+end
+
+return LaserVisuals
